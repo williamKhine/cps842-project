@@ -1,0 +1,30 @@
+{
+  "version": "CPS842-Prototype-Common-Data-v2",
+  "source": "CPS842 PA3 course release; Stanford CS276-derived course data",
+  "source_zip_sha256": "5383a8e5fb1066a1a9c850a5716f2fdaf5630918d3f434c40a1ef93f23d4656e",
+  "selection": "First 50 fully judged train records for development; first 50 fully judged non-overlapping dev records for evaluation; source order; repeated URLs keep last record as in course loader; all distinct candidates and original labels retained",
+  "development": {
+    "queries": 50,
+    "query_candidate_pairs": 477,
+    "queries_with_zero_positive_labels": 1
+  },
+  "evaluation": {
+    "queries": 50,
+    "query_candidate_pairs": 474,
+    "queries_with_zero_positive_labels": 1
+  },
+  "unique_candidate_urls_across_splits": 869,
+  "files_sha256": {
+    "development.jsonl": "03e8e7887190fd7b2ef51ec6d3f435175683200555142db3f18eafd36218d51e",
+    "development_qrels.jsonl": "4d43f9c7805b5d5d21adbeb0a33011624c3d5cf9025a13ddde78fb505ef03694",
+    "evaluation.jsonl": "fae8e8c439f587102cb3611699121b37b321f6f58e87eed62bb4bf24b088ae6e",
+    "evaluation_qrels.jsonl": "69ae3955aba18472ae2398a0370577f939472adfa02c7a44e78e9458b49dd9c1",
+    "README.md": "b719487eacbdc65bbee2860a7c30769864d5a09849f25b95546146f71d4640ea",
+    "PA3_PROTOCOL.md": "ac4788707a771ad4e68ea1fd44ad4eaa4574638cdfe3961c7a407051dd546123",
+    "output_schema.md": "c49fb3e2d714fe61e98557bbf9958568361aac87da84bd76f997942f4af3d78b"
+  },
+  "package_version": "CPS842-Final-Project-Data-Options-v4",
+  "cf_prepared_data_included": false,
+  "cf_source_url": "https://www.kaggle.com/competitions/crowdflower-search-relevance/data",
+  "cf_selection": "Distinct stripped query strings in original train.csv first-appearance order; first 50 development, next 50 evaluation; all matching rows retained; no course script required."
+}

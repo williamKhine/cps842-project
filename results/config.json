@@ -1,0 +1,14 @@
+{
+  "dataset": "PA3",
+  "source_manifest": "manifest.json",
+  "development_query_count": 50,
+  "evaluation_query_count": 50,
+  "wt": 0.5,
+  "wa": 0,
+  "lambda": 0.5,
+  "freeze_timestamp": "2026-12-06T22:35:40.559466+00:00",
+  "software_versions": {
+    "python": "3.14.2"
+  },
+  "corrections": []
+}

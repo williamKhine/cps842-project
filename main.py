@@ -21,7 +21,7 @@ from statistics import mean
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data" / "CPS842_Prototype_Common_Data"
-RESULTS_DIR = BASE_DIR / "results"
+EVAL_DIR = BASE_DIR / "evaluation"
 SYSTEMS = ("S0", "S1", "S2")
 TOLERANCE = 1e-12
 
@@ -205,7 +205,7 @@ def write_json(folder, filename, data):
 
 def run_evaluation():
     """Run dev tuning, save frozen config, then evaluate all 50 evaluation queries."""
-    RESULTS_DIR.mkdir(exist_ok=True)
+    EVAL_DIR.mkdir(exist_ok=True)
     manifest = json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
 
     # Tune and freeze weights using development queries before opening evaluation labels.
@@ -213,9 +213,9 @@ def run_evaluation():
     parameters, trials = development_trials(development)
     wt, wa, lam = parameters
 
-    write_csv(RESULTS_DIR, "development_trials.csv", "dataset,system,wt,wa,lambda,mean_ndcg_at_10", trials)
-    write_json(RESULTS_DIR, "manifest.json", {"dataset": "PA3", **manifest})
-    write_json(RESULTS_DIR, "config.json", {
+    write_csv(EVAL_DIR, "development_trials.csv", "dataset,system,wt,wa,lambda,mean_ndcg_at_10", trials)
+    write_json(EVAL_DIR, "manifest.json", {"dataset": "PA3", **manifest})
+    write_json(EVAL_DIR, "config.json", {
         "dataset": "PA3",
         "source_manifest": "manifest.json",
         "development_query_count": len(development),
@@ -225,7 +225,9 @@ def run_evaluation():
         "lambda": lam,
         "freeze_timestamp": datetime.now(timezone.utc).isoformat(),
         "software_versions": {"python": platform.python_version()},
-        "corrections": [],
+        "corrections": [
+            "Moved output folder from results/ to evaluation/ to match the Prototype submission guide; chosen parameters and metrics did not change."
+        ],
     })
 
     evaluation = prepare_split("evaluation", manifest)
@@ -258,17 +260,23 @@ def run_evaluation():
         losses = sum(d < -TOLERANCE for d in diffs)
         comparisons.append(("PA3", f"{higher}-{lower}", wins, len(diffs) - wins - losses, losses))
 
-    write_csv(RESULTS_DIR, "rankings.csv", "dataset,split,query_id,system,rank,doc_id,score", rankings)
-    write_csv(RESULTS_DIR, "per_query.csv", "dataset,split,query_id,system,ndcg_at_10,mrr_at_10", per_query)
-    write_csv(RESULTS_DIR, "summary.csv", "dataset,system,evaluation_query_count,mean_ndcg_at_10,mean_mrr_at_10", summary)
-    write_csv(RESULTS_DIR, "comparisons.csv", "dataset,comparison,wins,ties,losses", comparisons)
+    write_csv(EVAL_DIR, "rankings.csv", "dataset,split,query_id,system,rank,doc_id,score", rankings)
+    write_csv(EVAL_DIR, "per_query.csv", "dataset,split,query_id,system,ndcg_at_10,mrr_at_10", per_query)
+    write_csv(EVAL_DIR, "summary.csv", "dataset,system,evaluation_query_count,mean_ndcg_at_10,mean_mrr_at_10", summary)
+    write_csv(EVAL_DIR, "comparisons.csv", "dataset,comparison,wins,ties,losses", comparisons)
+
+    print(f"Frozen parameters: wt={wt}, wa={wa}, lambda={lam}")
+    print("\nEvaluation Results (50 queries):")
     for _, system, _, ndcg, mrr in summary:
-        print(f"{system}  nDCG@10 {ndcg:.4f}  MRR@10 {mrr:.4f}")
+        print(f"  {system}  nDCG@10={ndcg:.4f}  MRR@10={mrr:.4f}")
+    print("\nWin / Tie / Loss (nDCG@10):")
+    for _, comp, wins, ties, losses in comparisons:
+        print(f"  {comp}  wins={wins}  ties={ties}  losses={losses}")
 
 
 def load_parameters():
-    """Load frozen weights from results/config.json (or tune on dev if missing)."""
-    config_path = RESULTS_DIR / "config.json"
+    """Load frozen weights from evaluation/config.json (or tune on dev if missing)."""
+    config_path = EVAL_DIR / "config.json"
     if config_path.exists():
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
         return cfg["wt"], cfg["wa"], cfg["lambda"]

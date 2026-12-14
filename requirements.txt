@@ -1,0 +1,2 @@
+# Python 3.10+ required (tested on Python 3.14).
+# Uses the Python standard library only; no third-party packages are needed.

@@ -1,6 +1,6 @@
-import json
 import csv
 import hashlib
+import json
 import platform
 from collections import Counter
 from datetime import datetime, timezone
@@ -10,14 +10,15 @@ from pathlib import Path
 from statistics import mean
 
 
-DATA_DIR = Path(__file__).resolve().parent / "data" / "CPS842_Prototype_Common_Data"
-RESULTS_DIR = Path(__file__).resolve().parent / "results"
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data" / "CPS842_Prototype_Common_Data"
+RESULTS_DIR = BASE_DIR / "results"
 SYSTEMS = ("S0", "S1", "S2")
 TOLERANCE = 1e-12
 
 
-def load_data(split: str = "development") -> tuple[list[dict], list[dict]]:
-    """Load the PA3 query records and relevance judgments for one split."""
+def load_data(split="development"):
+    """Load PA3 query records and relevance labels for one split."""
     if split not in ("development", "evaluation"):
         raise ValueError("split must be 'development' or 'evaluation'")
 
@@ -30,50 +31,73 @@ def load_data(split: str = "development") -> tuple[list[dict], list[dict]]:
     return queries, judgments
 
 
-def proximity(body_hits):
-    if len(body_hits) < 2 or any(not hits for hits in body_hits):
-        return 0.0
+def shortest_window(body_hits):
+    """Find the shortest body span covering every query term.
 
-    positions = sorted((position, term) for term, hits in enumerate(body_hits)
-                       for position in hits)
+    Returns (C, span, start_pos, end_pos), or (0.0, None, None, None) when there
+    are fewer than 2 distinct query terms or any term has no body hits.
+    """
+    if len(body_hits) < 2 or any(not hits for hits in body_hits):
+        return 0.0, None, None, None
+
+    positions = sorted(
+        (pos, term_i)
+        for term_i, hits in enumerate(body_hits)
+        for pos in hits
+    )
     counts = Counter()
     left = 0
-    shortest = positions[-1][0] - positions[0][0] + 1
-    for position, term in positions:
-        counts[term] += 1
+    best_span = None
+    best_range = (None, None)
+
+    for pos, term_i in positions:
+        counts[term_i] += 1
         while len(counts) == len(body_hits):
             start, first_term = positions[left]
-            shortest = min(shortest, position - start + 1)
+            span = pos - start + 1
+            if best_span is None or span < best_span:
+                best_span = span
+                best_range = (start, pos)
             counts[first_term] -= 1
             if counts[first_term] == 0:
                 del counts[first_term]
             left += 1
-    return len(body_hits) / shortest
+
+    return len(body_hits) / best_span, best_span, best_range[0], best_range[1]
+
+
+def proximity(body_hits):
+    """Return proximity score C = |Q| / W (or 0.0 when undefined)."""
+    return shortest_window(body_hits)[0]
 
 
 def candidate_features(terms, candidate):
+    """Compute (B, T, A, C) for one candidate document."""
     hits = candidate.get("body_hits") or {}
     body_hits = [set(hits.get(term) or ()) for term in terms]
+
     title_tokens = (candidate.get("title") or "").lower().split()
     title_counts = Counter(title_tokens)
+
     anchor_counts = Counter()
     for anchor in candidate.get("anchors") or ():
         count = anchor.get("count") or 0
         tokens = (anchor.get("text") or "").lower().split()
-        for token, frequency in Counter(tokens).items():
-            anchor_counts[token] += count * frequency
+        for token, freq in Counter(tokens).items():
+            anchor_counts[token] += count * freq
 
-    body = sum(log1p(len(positions)) for positions in body_hits) / (
+    body = sum(log1p(len(pos)) for pos in body_hits) / (
         (candidate.get("body_length") or 0) + 500
     )
-    title = sum(log1p(title_counts[term]) for term in terms) / (len(title_tokens) + 10)
-    anchor = sum(log1p(anchor_counts[term]) for term in terms) / (
+    title = sum(log1p(title_counts[t]) for t in terms) / (len(title_tokens) + 10)
+    anchor = sum(log1p(anchor_counts[t]) for t in terms) / (
         sum(anchor_counts.values()) + 10
     )
     return body, title, anchor, proximity(body_hits)
 
 
 def prepare_split(split, manifest):
+    """Verify file checksums, load one split, and extract candidate features."""
     for filename in (f"{split}.jsonl", f"{split}_qrels.jsonl"):
         digest = hashlib.sha256((DATA_DIR / filename).read_bytes()).hexdigest()
         if digest != manifest["files_sha256"][filename]:
@@ -86,68 +110,88 @@ def prepare_split(split, manifest):
     relevance = {(row["query_id"], row["doc_id"]): row["relevance"] for row in judgments}
     prepared = {}
     for query in queries:
-        query_id = query["query_id"]
+        qid = query["query_id"]
         terms = tuple(dict.fromkeys(query["query"].lower().split()))
-        prepared[query_id] = [
-            (doc["doc_id"], candidate_features(terms, doc), relevance[query_id, doc["doc_id"]])
+        prepared[qid] = [
+            (doc["doc_id"], candidate_features(terms, doc), relevance[qid, doc["doc_id"]])
             for doc in query["candidates"]
         ]
     return prepared
 
 
 def dcg(labels):
-    return sum((2 ** label - 1) / log2(rank + 1)
-               for rank, label in enumerate(labels[:10], start=1))
+    """Compute DCG@10 using gain = 2^r - 1 and discount = log2(rank + 1)."""
+    return sum(
+        (2 ** label - 1) / log2(rank + 1)
+        for rank, label in enumerate(labels[:10], start=1)
+    )
+
+
+def score_and_rank(scored_rows):
+    """Sort (doc_id, score, relevance) rows and compute nDCG@10 and MRR@10."""
+    # Highest unrounded score first; break ties by doc_id in Unicode order.
+    ranked = sorted(scored_rows, key=lambda row: (-row[1], row[0]))
+    labels = [rel for _, _, rel in ranked]
+    ideal = dcg(sorted(labels, reverse=True))
+    ndcg = dcg(labels) / ideal if ideal else 0.0
+    mrr = next(
+        (1 / rank for rank, label in enumerate(labels[:10], start=1) if label >= 1),
+        0.0,
+    )
+    return ranked, ndcg, mrr
 
 
 def evaluate_query(candidates, system, wt=0, wa=0, proximity_weight=0):
-    scores = []
+    """Score and rank all candidates for one query under S0, S1, or S2."""
+    rows = []
     for doc_id, (body, title, anchor, closeness), relevance in candidates:
         score = body
         if system != "S0":
             score += wt * title + wa * anchor
         if system == "S2":
             score *= 1 + proximity_weight * closeness
-        scores.append((doc_id, score, relevance))
-
-    scores.sort(key=lambda row: (-row[1], row[0]))
-    labels = [relevance for _, _, relevance in scores]
-    ideal = dcg(sorted(labels, reverse=True))
-    ndcg = dcg(labels) / ideal if ideal else 0.0
-    mrr = next((1 / rank for rank, label in enumerate(labels[:10], start=1)
-                if label >= 1), 0.0)
-    return scores, ndcg, mrr
+        rows.append((doc_id, score, relevance))
+    return score_and_rank(rows)
 
 
 def development_trials(queries):
-    def trial(system, wt, wa, proximity_weight=0):
-        return mean(evaluate_query(docs, system, wt, wa, proximity_weight)[1]
-                    for docs in queries.values())
+    """Select S1 weights (9 trials) and S2 lambda (3 trials) on development only."""
+    def mean_ndcg(system, wt, wa, proximity_weight=0):
+        return mean(
+            evaluate_query(docs, system, wt, wa, proximity_weight)[1]
+            for docs in queries.values()
+        )
 
-    fields = [(wt, wa, trial("S1", wt, wa))
-              for wt, wa in product((0.5, 1, 2), (0, 0.5, 1))]
+    # Product order tries smaller wt, then smaller wa first (matches tie rule).
+    fields = [
+        (wt, wa, mean_ndcg("S1", wt, wa))
+        for wt, wa in product((0.5, 1, 2), (0, 0.5, 1))
+    ]
     best_fields = max(row[-1] for row in fields)
     wt, wa, _ = next(row for row in fields if best_fields - row[-1] <= TOLERANCE)
 
-    proximity_trials = [(weight, trial("S2", wt, wa, weight)) for weight in (0, 0.5, 1)]
-    best_proximity = max(row[-1] for row in proximity_trials)
-    weight, _ = next(row for row in proximity_trials if best_proximity - row[-1] <= TOLERANCE)
+    # Keep chosen S1 weights fixed while trying lambda in {0, 0.5, 1}.
+    prox_trials = [
+        (lam, mean_ndcg("S2", wt, wa, lam))
+        for lam in (0, 0.5, 1)
+    ]
+    best_prox = max(row[-1] for row in prox_trials)
+    lam, _ = next(row for row in prox_trials if best_prox - row[-1] <= TOLERANCE)
 
-    rows = [("PA3", "S1", title, anchor, "", ndcg) for title, anchor, ndcg in fields]
-    rows.extend(("PA3", "S2", wt, wa, weight_trial, ndcg)
-                for weight_trial, ndcg in proximity_trials)
-    return (wt, wa, weight), rows
+    rows = [("PA3", "S1", t_w, a_w, "", ndcg) for t_w, a_w, ndcg in fields]
+    rows.extend(("PA3", "S2", wt, wa, lam_val, ndcg) for lam_val, ndcg in prox_trials)
+    return (wt, wa, lam), rows
 
 
-def write_csv(filename, header, rows):
-    with (RESULTS_DIR / filename).open("w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
+def write_csv(folder, filename, header, rows):
+    with (folder / filename).open("w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
         writer.writerow(header.split(","))
         writer.writerows(rows)
 
 
-def write_json(filename, data):
-    (RESULTS_DIR / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+def write_json(folder, filename, data):
+    (folder / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -155,17 +199,17 @@ def main():
     manifest = json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
     development = prepare_split("development", manifest)
     parameters, trials = development_trials(development)
-    wt, wa, weight = parameters
-    write_csv("development_trials.csv", "dataset,system,wt,wa,lambda,mean_ndcg_at_10", trials)
-    write_json("manifest.json", {"dataset": "PA3", **manifest})
-    write_json("config.json", {
+    wt, wa, lam = parameters
+    write_csv(RESULTS_DIR, "development_trials.csv", "dataset,system,wt,wa,lambda,mean_ndcg_at_10", trials)
+    write_json(RESULTS_DIR, "manifest.json", {"dataset": "PA3", **manifest})
+    write_json(RESULTS_DIR, "config.json", {
         "dataset": "PA3",
         "source_manifest": "manifest.json",
         "development_query_count": len(development),
         "evaluation_query_count": manifest["evaluation"]["queries"],
         "wt": wt,
         "wa": wa,
-        "lambda": weight,
+        "lambda": lam,
         "freeze_timestamp": datetime.now(timezone.utc).isoformat(),
         "software_versions": {"python": platform.python_version()},
         "corrections": [],
@@ -174,35 +218,36 @@ def main():
 
     rankings = []
     per_query = []
-    evaluation_metrics = {system: {} for system in SYSTEMS}
+    eval_metrics = {system: {} for system in SYSTEMS}
     for split, queries in (("development", development), ("evaluation", evaluation)):
-        for query_id, docs in queries.items():
+        for qid, docs in queries.items():
             for system in SYSTEMS:
-                scored, ndcg, mrr = evaluate_query(docs, system, *parameters)
-                prefix = ("PA3", split, query_id, system)
-                rankings.extend((*prefix, rank, doc_id, score)
-                                for rank, (doc_id, score, _) in enumerate(scored, start=1))
+                scored, ndcg, mrr = evaluate_query(docs, system, wt, wa, lam)
+                prefix = ("PA3", split, qid, system)
+                rankings.extend(
+                    (*prefix, rank, doc_id, score)
+                    for rank, (doc_id, score, _) in enumerate(scored, start=1)
+                )
                 per_query.append((*prefix, ndcg, mrr))
                 if split == "evaluation":
-                    evaluation_metrics[system][query_id] = (ndcg, mrr)
+                    eval_metrics[system][qid] = (ndcg, mrr)
 
     summary = []
-    for system, metrics in evaluation_metrics.items():
-        ndcgs, mrrs = zip(*metrics.values())
-        summary.append(("PA3", system, len(metrics), mean(ndcgs), mean(mrrs)))
+    for system in SYSTEMS:
+        ndcgs, mrrs = zip(*eval_metrics[system].values())
+        summary.append(("PA3", system, len(ndcgs), mean(ndcgs), mean(mrrs)))
 
     comparisons = []
     for higher, lower in (("S1", "S0"), ("S2", "S1")):
-        differences = [evaluation_metrics[higher][query_id][0] -
-                       evaluation_metrics[lower][query_id][0] for query_id in evaluation]
-        wins = sum(delta > TOLERANCE for delta in differences)
-        losses = sum(delta < -TOLERANCE for delta in differences)
-        comparisons.append(("PA3", f"{higher}-{lower}", wins, len(differences) - wins - losses, losses))
+        diffs = [eval_metrics[higher][q][0] - eval_metrics[lower][q][0] for q in evaluation]
+        wins = sum(d > TOLERANCE for d in diffs)
+        losses = sum(d < -TOLERANCE for d in diffs)
+        comparisons.append(("PA3", f"{higher}-{lower}", wins, len(diffs) - wins - losses, losses))
 
-    write_csv("rankings.csv", "dataset,split,query_id,system,rank,doc_id,score", rankings)
-    write_csv("per_query.csv", "dataset,split,query_id,system,ndcg_at_10,mrr_at_10", per_query)
-    write_csv("summary.csv", "dataset,system,evaluation_query_count,mean_ndcg_at_10,mean_mrr_at_10", summary)
-    write_csv("comparisons.csv", "dataset,comparison,wins,ties,losses", comparisons)
+    write_csv(RESULTS_DIR, "rankings.csv", "dataset,split,query_id,system,rank,doc_id,score", rankings)
+    write_csv(RESULTS_DIR, "per_query.csv", "dataset,split,query_id,system,ndcg_at_10,mrr_at_10", per_query)
+    write_csv(RESULTS_DIR, "summary.csv", "dataset,system,evaluation_query_count,mean_ndcg_at_10,mean_mrr_at_10", summary)
+    write_csv(RESULTS_DIR, "comparisons.csv", "dataset,comparison,wins,ties,losses", comparisons)
     for _, system, _, ndcg, mrr in summary:
         print(f"{system}  nDCG@10 {ndcg:.4f}  MRR@10 {mrr:.4f}")
 

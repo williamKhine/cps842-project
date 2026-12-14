@@ -3,6 +3,7 @@
 Usage:
     python3 main.py            Run dev tuning, freeze weights, and evaluate all 50 queries
     python3 main.py E015       Show S0/S1/S2 rankings and scores for one query
+    python3 main.py E015 1     Also trace B, T, A, proximity C, and scores for rank #1 (in S2)
 """
 
 import csv
@@ -276,8 +277,62 @@ def load_parameters():
     return params
 
 
-def show_query(query_id):
-    """Display S0/S1/S2 rankings for one query."""
+def trace_candidate(terms, doc, relevance, wt, wa, lam):
+    """Print step-by-step B, T, A, proximity window C, and S0/S1/S2 scores."""
+    hits = doc.get("body_hits") or {}
+    body_hits = [set(hits.get(t) or ()) for t in terms]
+    body_len = doc.get("body_length") or 0
+    title_tokens = (doc.get("title") or "").lower().split()
+    title_counts = Counter(title_tokens)
+
+    anchor_counts = Counter()
+    for anchor in doc.get("anchors") or ():
+        count = anchor.get("count") or 0
+        for token, freq in Counter((anchor.get("text") or "").lower().split()).items():
+            anchor_counts[token] += count * freq
+    anchor_len = sum(anchor_counts.values())
+
+    body, title, anchor, closeness = candidate_features(terms, doc)
+    _, span, start, end = shortest_window(body_hits)
+
+    print("\n--- Candidate Calculation Trace ---")
+    print(f"URL:       {doc['doc_id']}")
+    print(f"Title:     {doc.get('title')!r}")
+    print(f"Relevance: {relevance:g}")
+
+    print(f"\nBody (L_body={body_len}):")
+    for term, pos in zip(terms, body_hits):
+        print(f"  {term!r}: {len(pos)} distinct hits, ln(1+tf)={log1p(len(pos)):.4f}, positions={sorted(pos)[:8]}")
+    print(f"  B = {body:.6f}")
+
+    print(f"\nTitle (L_title={len(title_tokens)}): {title_tokens}")
+    for term in terms:
+        print(f"  {term!r}: tf={title_counts[term]}, ln(1+tf)={log1p(title_counts[term]):.4f}")
+    print(f"  T = {title:.6f}")
+
+    print(f"\nAnchors (L_anchor={anchor_len}):")
+    for term in terms:
+        print(f"  {term!r}: weighted tf={anchor_counts[term]}, ln(1+tf)={log1p(anchor_counts[term]):.4f}")
+    print(f"  A = {anchor:.6f}")
+
+    print("\nProximity:")
+    if span is None:
+        print("  C = 0.0 (needs >= 2 query terms with body hits for every term)")
+    else:
+        print(f"  Shortest covering window = [{start}, {end}], span W = {end} - {start} + 1 = {span}")
+        print(f"  C = {len(terms)} / {span} = {closeness:.6f}")
+
+    s0 = body
+    s1 = body + wt * title + wa * anchor
+    s2 = s1 * (1 + lam * closeness)
+    print(f"\nScores (wt={wt}, wa={wa}, lambda={lam}):")
+    print(f"  S0 = {s0:.6f}")
+    print(f"  S1 = {body:.6f} + {wt}*{title:.6f} + {wa}*{anchor:.6f} = {s1:.6f}")
+    print(f"  S2 = {s1:.6f} * (1 + {lam}*{closeness:.6f}) = {s2:.6f}")
+
+
+def show_query(query_id, trace_rank=None):
+    """Display S0/S1/S2 rankings for one query and optionally trace one rank."""
     qid = query_id.upper()
     split = "development" if qid.startswith("D") else "evaluation"
     queries, judgments = load_data(split)
@@ -292,6 +347,7 @@ def show_query(query_id):
         (doc["doc_id"], candidate_features(terms, doc), relevance[doc["doc_id"]])
         for doc in query["candidates"]
     ]
+    raw_by_id = {doc["doc_id"]: doc for doc in query["candidates"]}
     feat_by_id = {doc_id: feats for doc_id, feats, _ in docs}
 
     results = {sys_name: evaluate_query(docs, sys_name, wt, wa, lam) for sys_name in SYSTEMS}
@@ -322,6 +378,12 @@ def show_query(query_id):
             f"{b:>7.5f} {t:>7.5f} {c:>6.3f}  {doc_id}"
         )
 
+    if trace_rank is not None:
+        if not (1 <= trace_rank <= len(s2_list)):
+            raise SystemExit(f"Rank must be between 1 and {len(s2_list)}.")
+        chosen_id = s2_list[trace_rank - 1][0]
+        trace_candidate(terms, raw_by_id[chosen_id], relevance[chosen_id], wt, wa, lam)
+
 
 def main():
     args = sys.argv[1:]
@@ -329,8 +391,10 @@ def main():
         run_evaluation()
     elif len(args) == 1:
         show_query(args[0])
+    elif len(args) == 2 and args[1].isdigit():
+        show_query(args[0], int(args[1]))
     else:
-        print("Usage: python3 main.py [QUERY_ID]")
+        print("Usage: python3 main.py [QUERY_ID [S2_RANK]]")
         raise SystemExit(1)
 
 

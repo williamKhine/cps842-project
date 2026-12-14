@@ -1,0 +1,16 @@
+{
+  "dataset": "PA3",
+  "source_manifest": "manifest.json",
+  "development_query_count": 50,
+  "evaluation_query_count": 50,
+  "wt": 0.5,
+  "wa": 0,
+  "lambda": 0.5,
+  "freeze_timestamp": "2026-12-14T00:40:44.201135+00:00",
+  "software_versions": {
+    "python": "3.14.10"
+  },
+  "corrections": [
+    "Moved output folder from results/ to evaluation/ to match the Prototype submission guide; chosen parameters and metrics did not change."
+  ]
+}

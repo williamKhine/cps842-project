@@ -1,4 +1,0 @@
-dataset,system,evaluation_query_count,mean_ndcg_at_10,mean_mrr_at_10
-PA3,S0,50,0.7837451866015266,0.95
-PA3,S1,50,0.816389265218495,0.925
-PA3,S2,50,0.8083119207792828,0.935

@@ -1,7 +1,15 @@
+"""CPS842 Prototype Project — PA3 Candidate Ranking System (S0, S1, S2).
+
+Usage:
+    python3 main.py            Run dev tuning, freeze weights, and evaluate all 50 queries
+    python3 main.py E015       Show S0/S1/S2 rankings and scores for one query
+"""
+
 import csv
 import hashlib
 import json
 import platform
+import sys
 from collections import Counter
 from datetime import datetime, timezone
 from itertools import product
@@ -194,12 +202,16 @@ def write_json(folder, filename, data):
     (folder / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def main():
+def run_evaluation():
+    """Run dev tuning, save frozen config, then evaluate all 50 evaluation queries."""
     RESULTS_DIR.mkdir(exist_ok=True)
     manifest = json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
+
+    # Tune and freeze weights using development queries before opening evaluation labels.
     development = prepare_split("development", manifest)
     parameters, trials = development_trials(development)
     wt, wa, lam = parameters
+
     write_csv(RESULTS_DIR, "development_trials.csv", "dataset,system,wt,wa,lambda,mean_ndcg_at_10", trials)
     write_json(RESULTS_DIR, "manifest.json", {"dataset": "PA3", **manifest})
     write_json(RESULTS_DIR, "config.json", {
@@ -214,6 +226,7 @@ def main():
         "software_versions": {"python": platform.python_version()},
         "corrections": [],
     })
+
     evaluation = prepare_split("evaluation", manifest)
 
     rankings = []
@@ -250,6 +263,75 @@ def main():
     write_csv(RESULTS_DIR, "comparisons.csv", "dataset,comparison,wins,ties,losses", comparisons)
     for _, system, _, ndcg, mrr in summary:
         print(f"{system}  nDCG@10 {ndcg:.4f}  MRR@10 {mrr:.4f}")
+
+
+def load_parameters():
+    """Load frozen weights from results/config.json (or tune on dev if missing)."""
+    config_path = RESULTS_DIR / "config.json"
+    if config_path.exists():
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        return cfg["wt"], cfg["wa"], cfg["lambda"]
+    manifest = json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
+    params, _ = development_trials(prepare_split("development", manifest))
+    return params
+
+
+def show_query(query_id):
+    """Display S0/S1/S2 rankings for one query."""
+    qid = query_id.upper()
+    split = "development" if qid.startswith("D") else "evaluation"
+    queries, judgments = load_data(split)
+    query = next((q for q in queries if q["query_id"] == qid), None)
+    if query is None:
+        raise SystemExit(f"Query {qid!r} not found in {split} split.")
+
+    wt, wa, lam = load_parameters()
+    terms = tuple(dict.fromkeys(query["query"].lower().split()))
+    relevance = {r["doc_id"]: r["relevance"] for r in judgments if r["query_id"] == qid}
+    docs = [
+        (doc["doc_id"], candidate_features(terms, doc), relevance[doc["doc_id"]])
+        for doc in query["candidates"]
+    ]
+    feat_by_id = {doc_id: feats for doc_id, feats, _ in docs}
+
+    results = {sys_name: evaluate_query(docs, sys_name, wt, wa, lam) for sys_name in SYSTEMS}
+    ranks = {
+        sys_name: {doc_id: i for i, (doc_id, _, _) in enumerate(results[sys_name][0], start=1)}
+        for sys_name in SYSTEMS
+    }
+    scores = {
+        sys_name: {doc_id: sc for doc_id, sc, _ in results[sys_name][0]}
+        for sys_name in SYSTEMS
+    }
+
+    print(f"Query {qid} ({split}): {query['query']!r}  |  Q = {list(terms)}")
+    print(f"Weights: wt={wt}, wa={wa}, lambda={lam}")
+    for sys_name in SYSTEMS:
+        _, ndcg, mrr = results[sys_name]
+        print(f"  {sys_name}: nDCG@10={ndcg:.4f}  MRR@10={mrr:.4f}")
+
+    print("\nRanked by S2:")
+    print(f"{'S0':>2} {'S1':>2} {'S2':>2} {'Rel':>4}  {'S0_sc':>8} {'S1_sc':>8} {'S2_sc':>8}  {'B':>7} {'T':>7} {'C':>6}  URL")
+    print("-" * 92)
+    s2_list = results["S2"][0]
+    for doc_id, _, rel in s2_list:
+        b, t, _, c = feat_by_id[doc_id]
+        print(
+            f"{ranks['S0'][doc_id]:>2} {ranks['S1'][doc_id]:>2} {ranks['S2'][doc_id]:>2} {rel:>4g}  "
+            f"{scores['S0'][doc_id]:>8.5f} {scores['S1'][doc_id]:>8.5f} {scores['S2'][doc_id]:>8.5f}  "
+            f"{b:>7.5f} {t:>7.5f} {c:>6.3f}  {doc_id}"
+        )
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        run_evaluation()
+    elif len(args) == 1:
+        show_query(args[0])
+    else:
+        print("Usage: python3 main.py [QUERY_ID]")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
